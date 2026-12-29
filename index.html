@@ -1,11 +1,78 @@
 <!DOCTYPE html>
-<html>
+<html lang="zh-CN">
 <head>
     <meta charset="UTF-8">
-    <title>3D 作品展示</title>
-    <style>body { margin: 0; background-color: #e0e0e0; }</style>
+    <title>3D 建筑作品展示</title>
+    <style>
+        body { 
+            margin: 0; 
+            background-color: #e0e0e0; 
+            overflow: hidden; 
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+        }
+        /* 左上角简洁提示面板 */
+        #ui-panel {
+            position: absolute;
+            top: 20px;
+            left: 20px;
+            background: rgba(255, 255, 255, 0.85);
+            backdrop-filter: blur(8px);
+            padding: 14px 18px;
+            border-radius: 10px;
+            box-shadow: 0 4px 15px rgba(0, 0, 0, 0.1);
+            z-index: 10;
+            max-width: 260px;
+        }
+        #ui-panel h2 {
+            margin: 0 0 8px 0;
+            font-size: 16px;
+            color: #222;
+        }
+        #status {
+            font-size: 13px;
+            color: #555;
+            margin-bottom: 10px;
+            line-height: 1.4;
+        }
+        .btn {
+            display: inline-block;
+            background: #2c3e50;
+            color: #fff;
+            padding: 7px 14px;
+            border-radius: 6px;
+            font-size: 13px;
+            cursor: pointer;
+            border: none;
+            transition: background 0.2s;
+        }
+        .btn:hover { background: #1a252f; }
+        #file-input { display: none; }
+        /* 拖拽覆盖层 */
+        #drop-overlay {
+            display: none;
+            position: fixed;
+            inset: 0;
+            background: rgba(44, 62, 80, 0.7);
+            color: #fff;
+            font-size: 22px;
+            align-items: center;
+            justify-content: center;
+            z-index: 100;
+            pointer-events: none;
+        }
+    </style>
 </head>
 <body>
+    <div id="ui-panel">
+        <h2>3D 建筑模型展示</h2>
+        <div id="status">正在尝试加载默认模型...</div>
+        <label for="file-input" class="btn">选择本地 .glb 模型</label>
+        <input type="file" id="file-input" accept=".glb,.gltf">
+        <button id="reset-btn" class="btn" style="background:#7f8c8d; margin-left:6px;">重置视角</button>
+    </div>
+
+    <div id="drop-overlay">松开鼠标以加载 3D 模型</div>
+
     <script async src="https://cdn.jsdelivr.net/npm/es-module-shims@1.8.0/dist/es-module-shims.js"></script>
     <script type="importmap">
     {
@@ -19,50 +86,117 @@
         import * as THREE from 'three';
         import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
         import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
-        // 1. 初始化 WebGL 渲染管线与视锥体 (Frustum)
+
+        // 1. 初始化场景、相机与渲染器
         const scene = new THREE.Scene();
-        scene.background = new THREE.Color(0xe0e0e0); // 干净的浅灰色
+        scene.background = new THREE.Color(0xe0e0e0);
 
         const camera = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerHeight, 0.1, 10000);
-        const renderer = new THREE.WebGLRenderer({ antialias: true });// 开启抗锯齿优化边缘
+        camera.position.set(150, 150, 150);
+
+        const renderer = new THREE.WebGLRenderer({ antialias: true });
         renderer.setSize(window.innerWidth, window.innerHeight);
+        renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2)); // 适配高分屏
         document.body.appendChild(renderer.domElement);
 
-        // 强力环境光，确保模型每个面都是亮的
-        scene.add(new THREE.AmbientLight(0xffffff, 2.0));
-        const light = new THREE.DirectionalLight(0xffffff, 1.5);
-        light.position.set(1, 1, 1);
-        scene.add(light);
+        // 灯光设置
+        scene.add(new THREE.AmbientLight(0xffffff, 1.8));
+        const dirLight = new THREE.DirectionalLight(0xffffff, 1.5);
+        dirLight.position.set(100, 200, 100);
+        scene.add(dirLight);
+        const backLight = new THREE.DirectionalLight(0xffffff, 0.6);
+        backLight.position.set(-100, 100, -100);
+        scene.add(backLight);
 
+        // 轨道控制器（开启阻尼使旋转更丝滑）
         const controls = new OrbitControls(camera, renderer.domElement);
-        // 2. 采用异步非阻塞加载 (Asynchronous I/O)，防止大型资产阻塞主线程
+        controls.enableDamping = true;
+        controls.dampingFactor = 0.05;
+
+        const statusEl = document.getElementById('status');
         const loader = new GLTFLoader();
-        
-        loader.load('models/eco-residential-building.glb', function (gltf) {
-            const model = gltf.scene;
+        let currentModel = null;
 
-            // 3. 核心算法：基于 AABB（轴对齐包围盒）的空间坐标系自适应对齐
-            const box = new THREE.Box3().setFromObject(model);
-            const center = box.getCenter(new THREE.Vector3());
-            const size = box.getSize(new THREE.Vector3());
-            const maxDim = Math.max(size.x, size.y, size.z);
-            
-            // 4. 齐次坐标变换：通过统一缩放标量与平移矩阵，强制重置世界坐标系原点
-            const scale = 100 / maxDim;
-            model.scale.set(scale, scale, scale);
-            model.position.x = -center.x * scale;
-            model.position.y = -center.y * scale;
-            model.position.z = -center.z * scale;
+        // 2. 封装加载模型与自适应居中缩放的函数
+        function loadModelFromUrl(url, displayName = '模型') {
+            statusEl.textContent = `正在加载 ${displayName}...`;
+            loader.load(url, function (gltf) {
+                // 移除旧模型
+                if (currentModel) {
+                    scene.remove(currentModel);
+                }
 
-            scene.add(model);
+                const model = gltf.scene;
+                const box = new THREE.Box3().setFromObject(model);
+                const center = box.getCenter(new THREE.Vector3());
+                const size = box.getSize(new THREE.Vector3());
+                const maxDim = Math.max(size.x, size.y, size.z) || 1;
 
-            // 相机直接怼到物体面前
+                const scale = 100 / maxDim;
+                model.scale.set(scale, scale, scale);
+                model.position.set(-center.x * scale, -center.y * scale, -center.z * scale);
+
+                scene.add(model);
+                currentModel = model;
+
+                resetView();
+                statusEl.textContent = `已加载：${displayName}（左键旋转 / 滚轮缩放 / 右键平移）`;
+            }, undefined, (e) => {
+                console.warn('加载失败:', e);
+                statusEl.textContent = '未找到默认模型文件，请直接将 .glb 文件拖入页面或点击下方按钮选择。';
+            });
+        }
+
+        function resetView() {
             camera.position.set(150, 150, 150);
             controls.target.set(0, 0, 0);
             controls.update();
-            console.log("加载成功！");
-        }, undefined, (e) => console.error(e));
-            // 5. 绑定浏览器硬件刷新率，开启垂直同步渲染循环 (Render Loop)
+        }
+
+        // 3. 尝试加载默认路径模型（如果重新上传了文件到 models/ 目录下会自动显示）
+        loadModelFromUrl('models/eco-residential-building.glb', 'eco-residential-building.glb');
+
+        // 4. 按钮选择本地文件
+        document.getElementById('file-input').addEventListener('change', (e) => {
+            const file = e.target.files[0];
+            if (!file) return;
+            const url = URL.createObjectURL(file);
+            loadModelFromUrl(url, file.name);
+        });
+
+        document.getElementById('reset-btn').addEventListener('click', resetView);
+
+        // 5. 支持直接拖拽 .glb 文件到浏览器窗口
+        const dropOverlay = document.getElementById('drop-overlay');
+        window.addEventListener('dragover', (e) => {
+            e.preventDefault();
+            dropOverlay.style.display = 'flex';
+        });
+        window.addEventListener('dragleave', (e) => {
+            if (e.target === document.body || e.clientX === 0 || e.clientY === 0) {
+                dropOverlay.style.display = 'none';
+            }
+        });
+        window.addEventListener('drop', (e) => {
+            e.preventDefault();
+            dropOverlay.style.display = 'none';
+            const file = e.dataTransfer.files[0];
+            if (file && (file.name.toLowerCase().endsWith('.glb') || file.name.toLowerCase().endsWith('.gltf'))) {
+                const url = URL.createObjectURL(file);
+                loadModelFromUrl(url, file.name);
+            } else {
+                statusEl.textContent = '请拖入 .glb 或 .gltf 格式的 3D 模型文件。';
+            }
+        });
+
+        // 6. 窗口大小自适应
+        window.addEventListener('resize', () => {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        });
+
+        // 7. 渲染循环
         function animate() {
             requestAnimationFrame(animate);
             controls.update();
